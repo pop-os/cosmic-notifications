@@ -118,20 +118,28 @@ impl<'a> TryFrom<Structure<'a>> for ImageData {
             ));
         }
 
-        if has_alpha && channels != 4 {
-            return Err(zbus::Error::Failure(
-                "Invalid ImageData: has_alpha is true but channels is not 4".to_string(),
-            ));
+        if channels != if has_alpha { 4 } else { 3 } {
+            return Err(zbus::Error::Failure(format!(
+                "Invalid ImageData: has_alpha is {has_alpha} but channels is {channels}"
+            )));
         }
 
-        if (width * height * channels) as usize != data.len() {
+        if (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|size| size.checked_mul(channels as usize))
+            != Some(data.len())
+        {
             return Err(zbus::Error::Failure(
                 "Invalid ImageData: data length does not match width * height * channels"
                     .to_string(),
             ));
         }
 
-        if data.len() != (rowstride * height) as usize {
+        if usize::try_from(rowstride)
+            .ok()
+            .and_then(|rowstride| rowstride.checked_mul(height as usize))
+            != Some(data.len())
+        {
             return Err(zbus::Error::Failure(
                 "Invalid ImageData: data length does not match rowstride * height".to_string(),
             ));
