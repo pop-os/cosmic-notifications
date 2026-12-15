@@ -8,7 +8,10 @@ use cosmic_notifications_util::{ActionId, CloseReason, Notification};
 use futures::channel::mpsc;
 use std::{collections::HashMap, fmt::Debug, num::NonZeroU32};
 use tokio::{
-    sync::mpsc::{Receiver, Sender, channel},
+    sync::{
+        Mutex,
+        mpsc::{Receiver, Sender, channel},
+    },
     task::JoinHandle,
 };
 use tracing::error;
@@ -43,7 +46,11 @@ impl Conns {
                 .name("org.freedesktop.Notifications")
                 .serve_at(
                     "/org/freedesktop/Notifications",
-                    Notifications(tx.clone(), NonZeroU32::new(1).unwrap(), Vec::new()),
+                    Notifications(
+                        tx.clone(),
+                        Mutex::new(NonZeroU32::new(1).unwrap()),
+                        Mutex::new(Vec::new()),
+                    ),
                 )
                 .build()
                 .await
@@ -206,8 +213,7 @@ impl Machine<Waiting> {
                         else {
                             continue;
                         };
-                        let mut iface = iface_ref.get_mut().await;
-                        iface.2.push(c);
+                        iface_ref.get().await.2.lock().await.push(c);
                     }
                     Input::AppletActivated { id, action } => {
                         if let Err(err) = self
@@ -273,7 +279,7 @@ pub fn notifications() -> Subscription<Event> {
     })
 }
 
-pub struct Notifications(Sender<Input>, NonZeroU32, Vec<Connection>);
+pub struct Notifications(Sender<Input>, Mutex<NonZeroU32>, Mutex<Vec<Connection>>);
 
 #[interface(name = "org.freedesktop.Notifications")]
 impl Notifications {
@@ -334,7 +340,7 @@ impl Notifications {
     /// If -1, the notification's expiration time is dependent on the notification server's settings, and may vary for the type of notification. If 0, never expire.
     #[allow(clippy::too_many_arguments)]
     async fn notify(
-        &mut self,
+        &self,
         app_name: &str,
         replaces_id: u32,
         app_icon: &str,
@@ -345,8 +351,9 @@ impl Notifications {
         expire_timeout: i32,
     ) -> u32 {
         let id = if replaces_id == 0 {
-            let id = self.1;
-            self.1 = match self.1.checked_add(1) {
+            let mut next_id = self.1.lock().await;
+            let id = *next_id;
+            *next_id = match id.checked_add(1) {
                 Some(id) => id,
                 None => {
                     tracing::warn!("Notification ID overflowed");
@@ -373,8 +380,9 @@ impl Notifications {
         );
 
         if !n.transient() {
-            let mut new_conns = Vec::with_capacity(self.2.len());
-            for c in self.2.drain(..) {
+            let mut applets = self.2.lock().await;
+            let mut new_conns = Vec::with_capacity(applets.len());
+            for c in applets.drain(..) {
                 let object_server = c.object_server();
                 let Ok(Ok(iface_ref)) = tokio::time::timeout(
                     tokio::time::Duration::from_millis(100),
@@ -411,7 +419,7 @@ impl Notifications {
                 }
                 new_conns.push(c);
             }
-            self.2 = new_conns;
+            *applets = new_conns;
         }
 
         if let Err(err) = self
