@@ -17,7 +17,11 @@ use tokio::{
 use tracing::error;
 
 use zbus::{
-    Connection, connection::Builder as ConnectionBuilder, interface, object_server::SignalEmitter,
+    Connection,
+    connection::Builder as ConnectionBuilder,
+    fdo::{RequestNameFlags, RequestNameReply},
+    interface,
+    object_server::SignalEmitter,
 };
 
 use super::applet::NotificationsApplet;
@@ -43,7 +47,6 @@ impl Conns {
 
         for _ in 0..5 {
             if let Ok(conn) = ConnectionBuilder::session()
-                .name("org.freedesktop.Notifications")
                 .serve_at(
                     "/org/freedesktop/Notifications",
                     Notifications(
@@ -55,6 +58,19 @@ impl Conns {
                 .build()
                 .await
             {
+                if conn
+                    .request_name_with_flags(
+                        "org.freedesktop.Notifications",
+                        RequestNameFlags::REPLACE_EXISTING,
+                    )
+                    .await?
+                    == RequestNameReply::InQueue
+                {
+                    tracing::warn!(
+                        "Another notification server owns org.freedesktop.Notifications, waiting for it to release the name"
+                    );
+                }
+
                 return Ok(Self {
                     tx,
                     notifications: conn,
